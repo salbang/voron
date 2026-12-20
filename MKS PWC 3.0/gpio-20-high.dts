@@ -1,0 +1,19 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "raspberrypi,5";
+
+    fragment@0 {
+        target = <&rp1_gpio>;
+        __overlay__ {
+            gpio-20-hog {
+                gpio-hog;
+                gpios = <20 0>;       /* 20 is the pin, 0 is active-high */
+                output-high;          /* Forces the pin DH permanently */
+                line-name = "boot-pin-20";
+            };
+        };
+    };
+};
+

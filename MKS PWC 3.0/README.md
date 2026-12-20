@@ -40,6 +40,39 @@ You may do <br/>
 sudo chown root set-gpio-20-down.sh <br/>
 sudo chgrp root set-gpio-20-down.sh <br/>
 
+# For RPi5 or CM5 (Leviathan)
+Tested on RPi5 (Raspberry Pi OS trixie). With `gpio=20=op,dh` in /boot/firmware/config.txt, GPIO20 goes to 0V **automatically** after shutdown, and PWC 3.0 cuts the power. **No shutdown script is needed.**
+
+## Alternative: device tree overlay (gpio-hog)
+You can also hold GPIO20 high with a device tree overlay instead of `gpio=20=op,dh`. The overlay makes the kernel own the pin (gpio-hog), so other programs (libgpiod users, etc.) cannot claim it. Note: `pinctrl` writes the registers directly and can still change the pin.
+
+Compile [gpio-20-high.dts](gpio-20-high.dts) and add it to config.txt. Use only one of the two methods:
+
+sudo dtc -I dts -O dtb -o /boot/firmware/overlays/gpio-20-high.dtbo gpio-20-high.dts <br/>
+
+\# For soft-button turnon with gpio_pin=20 <br/>
+dtoverlay=gpio-20-high <br/>
+\# gpio=20=op,dh
+
+With the overlay, GPIO20 **stays high after shutdown**, so the power is not cut. In that case you also need [set-gpio-20-down.sh](set-gpio-20-down.sh) in /usr/lib/systemd/system-shutdown/ (see the CM4 section above). This directory may not exist on a fresh install; create it first:
+
+sudo mkdir -p /usr/lib/systemd/system-shutdown <br/>
+sudo install -m 755 -o root -g root set-gpio-20-down.sh /usr/lib/systemd/system-shutdown/
+
+## Which one is safer?
+**`gpio=20=op,dh` is recommended** if GPIO20 goes to 0V by itself on your board.
+
+| | `gpio=20=op,dh` | overlay + shutdown script |
+|---|---|---|
+| When the power is cut | After the kernel has fully halted | When systemd-shutdown runs its hooks, **before** the kernel's final device shutdown |
+| NVMe / SD | Shut down cleanly by the kernel | Root fs is synced and read-only, but the drive gets no shutdown command. NVMe counts it as an *unsafe shutdown* |
+| Depends on a script | No | Yes. If the script is missing or `pinctrl` moves, the power is not cut |
+| Pin protection | None. Anything that drives GPIO20 low cuts the power immediately | Kernel owns the pin (except for `pinctrl`) |
+
+Systemd runs the scripts in /usr/lib/systemd/system-shutdown/ after it unmounts filesystems or remounts them read-only, but before the kernel shuts down devices. The `sync; sleep 5` in the script lowers the risk, but the kernel still has no chance to send the NVMe shutdown command. Use the script method only when GPIO20 does not go to 0V by itself (e.g. CM4).
+
+You can check this with `sudo smartctl -A /dev/nvme0`: "Unsafe Shutdowns" should not increase after a power-off.
+
 # Power-off switch
 https://raspberrypi.stackexchange.com/questions/117013/raspberry-pi-4-b-gpio-boot-and-shutdown-buttons
 ![Power-off switch](power_off_switch.png)
