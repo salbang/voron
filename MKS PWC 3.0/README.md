@@ -54,24 +54,38 @@ sudo dtc -I dts -O dtb -o /boot/firmware/overlays/gpio-20-high.dtbo gpio-20-high
 dtoverlay=gpio-20-high <br/>
 \# gpio=20=op,dh
 
-With the overlay, GPIO20 **stays high after shutdown**, so the power is not cut. In that case you also need [set-gpio-20-down.sh](set-gpio-20-down.sh) in /usr/lib/systemd/system-shutdown/ (see the CM4 section above). This directory may not exist on a fresh install; create it first:
+On RPi5 (Raspberry Pi OS trixie), GPIO20 also goes to 0V after shutdown with the overlay, and PWC 3.0 cuts the power. **No shutdown script is needed** (tested, see [Test results](#test-results-rpi5-nvme)).
+
+If GPIO20 stays high after shutdown on your board, you need [set-gpio-20-down.sh](set-gpio-20-down.sh) in /usr/lib/systemd/system-shutdown/ (see the CM4 section above). Read [Which one is safer?](#which-one-is-safer) first. This directory may not exist on a fresh install; create it first:
 
 sudo mkdir -p /usr/lib/systemd/system-shutdown <br/>
 sudo install -m 755 -o root -g root set-gpio-20-down.sh /usr/lib/systemd/system-shutdown/
 
 ## Which one is safer?
-**`gpio=20=op,dh` is recommended** if GPIO20 goes to 0V by itself on your board.
+**Let the halt cut the power** (no shutdown script) if GPIO20 goes to 0V by itself on your board. This works with both `gpio=20=op,dh` and the overlay on RPi5.
 
-| | `gpio=20=op,dh` | overlay + shutdown script |
+| | Power cut at halt (`gpio=20=op,dh` or overlay, no script) | Shutdown script |
 |---|---|---|
 | When the power is cut | After the kernel has fully halted | When systemd-shutdown runs its hooks, **before** the kernel's final device shutdown |
-| NVMe / SD | Shut down cleanly by the kernel | Root fs is synced and read-only, but the drive gets no shutdown command. NVMe counts it as an *unsafe shutdown* |
+| NVMe / SD | Shut down cleanly by the kernel | Root fs is synced and read-only, but the drive may get no shutdown command. NVMe counts it as an *unsafe shutdown* |
 | Depends on a script | No | Yes. If the script is missing or `pinctrl` moves, the power is not cut |
-| Pin protection | None. Anything that drives GPIO20 low cuts the power immediately | Kernel owns the pin (except for `pinctrl`) |
+| Pin protection | `gpio=20=op,dh`: none, anything that drives GPIO20 low cuts the power immediately. Overlay: kernel owns the pin (except for `pinctrl`) | Same as the method used to hold the pin high |
 
-Systemd runs the scripts in /usr/lib/systemd/system-shutdown/ after it unmounts filesystems or remounts them read-only, but before the kernel shuts down devices. The `sync; sleep 5` in the script lowers the risk, but the kernel still has no chance to send the NVMe shutdown command. Use the script method only when GPIO20 does not go to 0V by itself (e.g. CM4).
+Systemd runs the scripts in /usr/lib/systemd/system-shutdown/ after it unmounts filesystems or remounts them read-only, but before the kernel shuts down devices. PWC 3.0 cuts the power as soon as GPIO20 goes low. After the script exits, the kernel may still send the NVMe shutdown command before the relay opens and the PSU output drops, but nothing guarantees it. Use the script method only when GPIO20 does not go to 0V by itself (e.g. CM4).
 
 You can check this with `sudo smartctl -A /dev/nvme0`: "Unsafe Shutdowns" should not increase after a power-off.
+
+### Test results (RPi5, NVMe)
+RPi5 with a Samsung NVMe root drive, Raspberry Pi OS trixie (kernel 6.18, systemd 257). Each row is one shutdown followed by a power-on, checking the NVMe "Unsafe Shutdowns" counter:
+
+| Method | Power cut | Unsafe Shutdowns |
+|---|---|---|
+| `gpio=20=op,dh`, no script | After halt | no change |
+| `set-gpio-20-down.sh` as in this repo (`sync; sleep 5; pinctrl ... dl`, then exit) | When the script pulls GPIO20 low | no change (the kernel won the race this time) |
+| Test script: pull GPIO20 low, then `sleep 60` so the kernel cannot reach its device shutdown | About 7 s after the shutdown started, right when GPIO20 went low | **+1** |
+| Overlay (`dtoverlay=gpio-20-high`), no script | After halt | no change |
+
+The third row shows that PWC 3.0 cuts the power immediately when GPIO20 goes low. If that happens before the kernel's device shutdown, the NVMe records an unsafe shutdown.
 
 # Power-off switch
 https://raspberrypi.stackexchange.com/questions/117013/raspberry-pi-4-b-gpio-boot-and-shutdown-buttons
